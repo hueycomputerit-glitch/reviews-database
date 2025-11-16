@@ -1,0 +1,377 @@
+index.html  <!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Reviews (GitHub-backed)</title>
+<style>
+  :root{--bg:#071029;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8}
+  body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,#071029,#07182a);color:#e6eef6}
+  .wrap{max-width:920px;margin:28px auto;padding:18px}
+  h1{margin:0 0 8px;font-size:20px}
+  .card{background:rgba(255,255,255,0.02);padding:14px;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+  .row{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+  input,textarea,select,button{font:inherit}
+  input[type=text],textarea{flex:1;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:rgba(255,255,255,0.02);color:inherit}
+  textarea{min-height:84px;resize:vertical}
+  .stars{display:flex;gap:6px;align-items:center}
+  .star{font-size:26px;cursor:pointer;user-select:none}
+  .star.off{opacity:0.25}
+  button.btn{padding:8px 12px;border-radius:8px;border:none;background:var(--accent);color:#042027;cursor:pointer;font-weight:700}
+  button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted);padding:8px 10px}
+  .small{font-size:13px;color:var(--muted)}
+  .reviews{margin-top:14px;display:grid;gap:12px}
+  .review{padding:12px;border-radius:10px;background:linear-gradient(180deg, rgba(255,255,255,0.01), rgba(255,255,255,0.005));border:1px solid rgba(255,255,255,0.02)}
+  .meta{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+  .name-badge{background:rgba(255,255,255,0.03);padding:6px 10px;border-radius:999px;font-weight:700}
+  .time{color:var(--muted);font-size:13px}
+  .empty{color:var(--muted);padding:18px;text-align:center}
+  .token-area{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+  .token-area input{max-width:420px}
+  .status{font-size:13px;color:var(--muted)}
+  @media (max-width:640px){.row{flex-direction:column;align-items:stretch}.token-area{flex-direction:column;align-items:stretch}}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Reviews (GitHub: hueycomputerit-glitch / reviews-database)</h1>
+    <div class="card" id="app">
+      <p class="small">This page stores reviews in repository file <code>reviews.json</code> inside <strong>hueycomputerit-glitch/reviews-database</strong>. To write you must paste a GitHub Personal Access Token (PAT) with repo/contents permissions below. Token is stored only in your browser localStorage.</p>
+
+      <div class="token-area">
+        <input id="tokenInput" type="text" placeholder="Paste GitHub PAT (write access) here" />
+        <button id="saveToken" class="btn">Save token</button>
+        <button id="clearToken" class="ghost">Clear token</button>
+      </div>
+      <div class="small status" id="status">Status: Not initialized</div>
+
+      <hr style="border:none;border-top:1px solid rgba(255,255,255,0.03);margin:12px 0">
+
+      <form id="reviewForm">
+        <div class="row" style="align-items:center">
+          <label class="stars" id="starPicker" aria-label="star rating">
+            <span class="star off" data-value="1">★</span>
+            <span class="star off" data-value="2">★</span>
+            <span class="star off" data-value="3">★</span>
+            <span class="star off" data-value="4">★</span>
+            <span class="star off" data-value="5">★</span>
+          </label>
+          <button type="button" id="zeroStar" class="ghost">0 stars</button>
+          <input id="nameInput" type="text" list="nameList" placeholder="Your name" style="min-width:150px" />
+          <datalist id="nameList"></datalist>
+        </div>
+
+        <div class="row">
+          <textarea id="desc" placeholder="Write your review..." required></textarea>
+        </div>
+
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div style="display:flex;gap:8px">
+            <button type="submit" class="btn">Post review</button>
+            <button type="button" id="deleteAll" class="ghost">Delete all (server)</button>
+          </div>
+          <div class="small">Times shown as hours ago (if &lt;24h) or days ago.</div>
+        </div>
+      </form>
+
+      <div id="reviewsList" class="reviews" aria-live="polite"></div>
+      <div id="emptyHint" class="empty">No reviews yet — be the first!</div>
+
+      <hr style="border:none;border-top:1px solid rgba(255,255,255,0.03);margin:12px 0">
+      <div class="small">Notes:
+        <ul>
+          <li>Write access requires a GitHub personal access token (PAT). Create one in your GitHub account and paste it above.</li>
+          <li>The repo must be <strong>hueycomputerit-glitch/reviews-database</strong> and public (or accessible to your PAT). If reviews.json doesn't exist the page will create it.</li>
+          <li>Delete-all requires password <code>admin</code> to proceed.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ========== Configuration ========== */
+// GitHub owner and repo (fixed as you asked)
+const OWNER = 'hueycomputerit-glitch';
+const REPO = 'reviews-database';
+const PATH = 'reviews.json'; // file in the repo
+
+// localStorage keys (tokens & names)
+const TOKEN_KEY = 'gh_pat_for_reviews';
+const NAMES_KEY = 'reviewer_names_v1';
+
+/* ========== Helpers: base64 <-> utf8 ========== */
+function utf8_to_b64(str){ return btoa(unescape(encodeURIComponent(str))); }
+function b64_to_utf8(b64){ return decodeURIComponent(escape(atob(b64))); }
+
+/* ========== DOM ========== */
+const tokenInput = document.getElementById('tokenInput');
+const saveTokenBtn = document.getElementById('saveToken');
+const clearTokenBtn = document.getElementById('clearToken');
+const statusEl = document.getElementById('status');
+
+const starPicker = document.getElementById('starPicker');
+const stars = Array.from(starPicker.querySelectorAll('.star'));
+const zeroStarBtn = document.getElementById('zeroStar');
+const nameInput = document.getElementById('nameInput');
+const nameList = document.getElementById('nameList');
+const desc = document.getElementById('desc');
+const form = document.getElementById('reviewForm');
+const reviewsList = document.getElementById('reviewsList');
+const emptyHint = document.getElementById('emptyHint');
+const deleteAllBtn = document.getElementById('deleteAll');
+
+let currentRating = 0;
+
+/* ========== UI functions ========== */
+function renderStars(r){
+  currentRating = r;
+  stars.forEach(s => {
+    s.classList.toggle('off', Number(s.dataset.value) > r);
+  });
+}
+starPicker.addEventListener('click', e => {
+  if(!e.target.classList.contains('star')) return;
+  const v = Number(e.target.dataset.value);
+  renderStars(currentRating === v ? 0 : v);
+});
+zeroStarBtn.addEventListener('click', () => renderStars(0));
+
+function timeAgoLabel(ts){
+  const ms = Date.now() - ts;
+  const hours = Math.floor(ms / (1000*60*60));
+  if(hours < 1) return 'just now';
+  if(hours < 24) return hours + (hours === 1 ? ' hour ago' : ' hours ago');
+  const days = Math.floor(hours / 24);
+  return days + (days === 1 ? ' day ago' : ' days ago');
+}
+
+function escapeHtml(str){
+  if(!str) return '';
+  return String(str).replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function saveNameLocal(n){
+  if(!n) return;
+  let arr = JSON.parse(localStorage.getItem(NAMES_KEY) || '[]');
+  if(arr.includes(n)) return;
+  arr.unshift(n);
+  if(arr.length > 20) arr = arr.slice(0,20);
+  localStorage.setItem(NAMES_KEY, JSON.stringify(arr));
+  renderNames();
+}
+function renderNames(){
+  const arr = JSON.parse(localStorage.getItem(NAMES_KEY) || '[]');
+  nameList.innerHTML = '';
+  arr.forEach(n => {
+    const o = document.createElement('option');
+    o.value = n;
+    nameList.appendChild(o);
+  });
+}
+
+/* ========== GitHub API utils ========== */
+function getAuthHeaders(){
+  const tok = localStorage.getItem(TOKEN_KEY) || '';
+  return tok ? { 'Authorization': 'token ' + tok } : {};
+}
+function apiUrl(path){ return 'https://api.github.com' + path; }
+
+/* Fetch file from repo (contents API). Returns {content: <string>, sha: <string>} or null if not exist */
+async function fetchReviewsFile(){
+  const url = apiUrl(`/repos/${OWNER}/${REPO}/contents/${PATH}`);
+  try {
+    const r = await fetch(url, { headers: { 'Accept': 'application/vnd.github.v3+json', ...getAuthHeaders() } });
+    if(r.status === 404) return null;
+    if(!r.ok) throw new Error('Failed to fetch file: ' + r.status);
+    const j = await r.json();
+    // j.content is base64 (may include newlines)
+    const raw = b64_to_utf8(j.content.replace(/\n/g,''));
+    return { content: raw, sha: j.sha };
+  } catch(e){
+    console.error(e);
+    throw e;
+  }
+}
+
+/* Create or update reviews.json in repo. Provide message and sha (sha is optional for create). */
+async function putReviewsFile(jsonStr, sha){
+  const url = apiUrl(`/repos/${OWNER}/${REPO}/contents/${PATH}`);
+  const body = {
+    message: sha ? 'Update reviews.json via web UI' : 'Create reviews.json via web UI',
+    content: utf8_to_b64(jsonStr)
+  };
+  if(sha) body.sha = sha;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Accept':'application/vnd.github.v3+json', 'Content-Type':'application/json', ...getAuthHeaders() },
+    body: JSON.stringify(body)
+  });
+  if(!res.ok){
+    const txt = await res.text();
+    throw new Error('Failed to PUT file: ' + res.status + ' ' + txt);
+  }
+  return await res.json();
+}
+
+/* Read reviews array from repo; returns {arr, sha}. If file missing returns {arr:[], sha: null} */
+async function loadReviewsFromRepo(){
+  try {
+    const f = await fetchReviewsFile();
+    if(!f) return { arr: [], sha: null };
+    const parsed = JSON.parse(f.content || '[]');
+    return { arr: Array.isArray(parsed) ? parsed : [], sha: f.sha };
+  } catch(e){
+    // bubble up
+    throw e;
+  }
+}
+
+/* ========== Main UI logic ========== */
+async function renderReviews(){
+  try {
+    statusEl.textContent = 'Status: loading reviews from GitHub...';
+    const { arr } = await loadReviewsFromRepo();
+    reviewsList.innerHTML = '';
+    if(!arr || arr.length === 0){ emptyHint.style.display = 'block'; statusEl.textContent = 'Status: no reviews found'; return; }
+    emptyHint.style.display = 'none';
+    statusEl.textContent = 'Status: loaded ' + arr.length + ' review(s)';
+    arr.slice().reverse().forEach(r => {
+      const el = document.createElement('div');
+      el.className = 'review';
+      el.innerHTML = `
+        <div class="meta">
+          <div style="display:flex;gap:10px;align-items:center">
+            <div class="name-badge">${escapeHtml(r.name || 'Anonymous')}</div>
+            <div class="small">${renderStarString(r.stars)}</div>
+          </div>
+          <div class="time">${timeAgoLabel(r.ts)}</div>
+        </div>
+        <div>${escapeHtml(r.text)}</div>
+      `;
+      reviewsList.appendChild(el);
+    });
+  } catch(e){
+    console.error(e);
+    statusEl.textContent = 'Status: error loading reviews (see console)';
+  }
+}
+
+/* star string helper */
+function renderStarString(n){
+  let s = '';
+  for(let i=1;i<=5;i++) s += i<=n ? '★' : '☆';
+  if(n === 0) s += ' (0 stars)';
+  return s;
+}
+
+/* Post a new review: reads file, appends, writes back */
+async function postReview(review){
+  try {
+    statusEl.textContent = 'Status: posting review...';
+    // get current file and sha
+    const f = await fetchReviewsFile();
+    let arr = [];
+    let sha = null;
+    if(f){
+      try{ arr = JSON.parse(f.content) || []; } catch(e){ arr = []; }
+      sha = f.sha;
+    }
+    // push new review
+    arr.push(review);
+    // write back
+    await putReviewsFile(JSON.stringify(arr, null, 2), sha);
+    statusEl.textContent = 'Status: review posted';
+    await renderReviews();
+  } catch(e){
+    console.error(e);
+    statusEl.textContent = 'Status: error posting review — check token/repo permissions and that the repo exists.';
+    alert('Error posting review: ' + e.message);
+  }
+}
+
+/* Delete all reviews (PUT empty array). Requires password 'admin' */
+async function deleteAllReviewsWithPassword(){
+  const pass = prompt('Enter admin password to delete all reviews:');
+  if(pass !== 'admin'){ alert('Incorrect password'); return; }
+  try {
+    statusEl.textContent = 'Status: deleting all reviews...';
+    const f = await fetchReviewsFile();
+    const sha = f ? f.sha : null;
+    await putReviewsFile(JSON.stringify([], null, 2), sha);
+    statusEl.textContent = 'Status: all reviews deleted';
+    await renderReviews();
+  } catch(e){
+    console.error(e);
+    statusEl.textContent = 'Status: error deleting reviews';
+    alert('Error deleting reviews: ' + e.message);
+  }
+}
+
+/* ========== Token & event handlers ========== */
+function initTokenUI(){
+  const t = localStorage.getItem(TOKEN_KEY) || '';
+  tokenInput.value = t;
+  updateStatusForToken(t);
+}
+function updateStatusForToken(tok){
+  if(tok){
+    statusEl.textContent = 'Status: token saved (write enabled)';
+  } else {
+    statusEl.textContent = 'Status: no token (read-only if repo public)';
+  }
+}
+
+saveTokenBtn.addEventListener('click', () => {
+  const v = tokenInput.value.trim();
+  if(!v){ alert('Enter a token string'); return; }
+  localStorage.setItem(TOKEN_KEY, v);
+  updateStatusForToken(v);
+  renderNames();
+  renderReviews();
+  alert('Token saved to localStorage. The token is used only by this browser to write to GitHub.');
+});
+
+clearTokenBtn.addEventListener('click', () => {
+  if(!confirm('Clear stored GitHub token from this browser?')) return;
+  localStorage.removeItem(TOKEN_KEY);
+  tokenInput.value = '';
+  updateStatusForToken('');
+  renderReviews();
+});
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const review = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2,8),
+    name: nameInput.value.trim() || 'Anonymous',
+    text: desc.value.trim(),
+    stars: Number(currentRating || 0),
+    ts: Date.now()
+  };
+  if(!review.text){ alert('Please write a review.'); return; }
+  // save name locally for datalist
+  saveNameLocal(review.name);
+  // try posting
+  await postReview(review);
+  form.reset();
+  renderStars(0);
+});
+
+deleteAllBtn.addEventListener('click', async () => {
+  // ensure token exists
+  const tok = localStorage.getItem(TOKEN_KEY);
+  if(!tok){ if(!confirm('No token detected. Deleting will still attempt but will fail without proper token. Continue?')) return; }
+  await deleteAllReviewsWithPassword();
+});
+
+/* ========== Initialization ========== */
+renderNames();
+initTokenUI();
+renderStars(0);
+renderReviews();
+// refresh every minute (to update time labels)
+setInterval(renderReviews, 60*1000);
+
+</script>
+</body>
+</html>
